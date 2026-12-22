@@ -19,9 +19,6 @@ from multiprocessing import Value
 # from builtins import None
 
 logger = logging.getLogger(__name__)
-
-# a maximum-threshold test fails only when its value passes the threshold by this much
-TEST_TOLERANCE = 1e-6
 logger.setLevel(
     logging.WARNING
 )  # When debugging - set this to INFO then change needed messages below from DEBUG to INFO
@@ -278,6 +275,8 @@ core_rxns = {
 }
 
 class MSModelUtil:
+    # a maximum-threshold test fails only when its value passes the threshold by this much
+    test_tolerance = 1e-6
     mdlutls = {}
 
     @staticmethod
@@ -1684,7 +1683,7 @@ class MSModelUtil:
         # candidate after another
         if (
             condition["is_max_threshold"]
-            and value >= condition["threshold"] + TEST_TOLERANCE
+            and value >= condition["threshold"] + self.test_tolerance
         ):
             logger.debug("Failed high:"+condition["media"].id+":"+str(new_objective)+";"+str(condition["threshold"]))
             if analyze_failures and len(rxn_list) == 1:
