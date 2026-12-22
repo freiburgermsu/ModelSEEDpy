@@ -19,6 +19,9 @@ from multiprocessing import Value
 # from builtins import None
 
 logger = logging.getLogger(__name__)
+
+# a maximum-threshold test fails only when its value passes the threshold by this much
+TEST_TOLERANCE = 1e-6
 logger.setLevel(
     logging.WARNING
 )  # When debugging - set this to INFO then change needed messages below from DEBUG to INFO
@@ -1676,7 +1679,13 @@ class MSModelUtil:
                 + "testing leads to infeasible problem. LP file printed to debug!"
             )
             return False
-        if value >= condition["threshold"] and condition["is_max_threshold"]:
+        # a limit is a multiple of the draft's own ATP, so a model can sit exactly on it
+        # (1.0 against 1.0); without a tolerance, rounding error then fails one harmless
+        # candidate after another
+        if (
+            condition["is_max_threshold"]
+            and value >= condition["threshold"] + TEST_TOLERANCE
+        ):
             logger.debug("Failed high:"+condition["media"].id+":"+str(new_objective)+";"+str(condition["threshold"]))
             if analyze_failures and len(rxn_list) == 1:
                 #Constraining test objective at failed value
