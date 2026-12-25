@@ -250,7 +250,10 @@ class MSProbability:
             objective are set on it, so pass ``model.copy()`` to keep the original. A second
             call on the same object raises PackageError (ElementUptakePkg is already
             registered). Two or more models are merged with
-            mscommunity.commhelper.build_from_species_models.
+            mscommunity.commhelper.build_from_species_models(member_probabilities=True): each
+            member reaction keeps its own probability, so it is weighted as in that member's
+            own prFBA, and a reaction the members share (wholly in e0) takes the highest of
+            their probabilities.
         environment : dict, MSMedia or None
             None (default) keeps the model's own exchange bounds. A dict goes through
             MSModelUtil.add_medium: keys are compound ids (mapped to ``EX_<id>_e0``) or,
@@ -306,7 +309,10 @@ class MSProbability:
             model_s_[0]
             if len(model_s_) == 1
             else build_from_species_models(
-                model_s_, abundances=abundances, commkinetics=commkinetics
+                model_s_,
+                abundances=abundances,
+                commkinetics=commkinetics,
+                member_probabilities=True,
             )
         )
         # every rxn reaction needs a probability; check before the model is changed
