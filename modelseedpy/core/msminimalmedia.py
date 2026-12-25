@@ -75,22 +75,41 @@ def minimizeFlux_withGrowth(model_util, min_growth, obj):
 class MSMinimalMedia:
 
     @staticmethod
+    def _import_variables(rxn):
+        """The flux variables of rxn that bring a compound in from e0.
+
+        An exchange (``X_e0 <=>``) takes X up in reverse. A transporter
+        (``X_e0 <=> X_c0``) imports it forward, or in reverse when it is written
+        the other way round, so the two cannot share one sign rule. Protons are
+        ignored when another compound is carried; an antiporter imports a
+        different compound in each direction and returns both variables.
+        """
+        outside = {met.id.rsplit("_", 1)[0]: coef for met, coef in rxn.metabolites.items() if "e0" in met.id}
+        inside = {met.id.rsplit("_", 1)[0] for met in rxn.metabolites if "e0" not in met.id}
+        cargo = {cpd: coef for cpd, coef in outside.items() if cpd in inside}
+        if not cargo:  # an exchange, or a reaction that carries nothing across the membrane
+            return [rxn.reverse_variable if coef < 0 else rxn.forward_variable for coef in list(outside.values())[:1]]
+        cargo = {cpd: coef for cpd, coef in cargo.items() if cpd != "cpd00067"} or cargo
+        directions = {coef < 0 for coef in cargo.values()}
+        return [rxn.forward_variable if consumed else rxn.reverse_variable for consumed in sorted(directions)]
+
+    @staticmethod
     def _influx_objective(model_util, interacting, minExchanges=1e-5):
         influxes = []
         exchanges = model_util.exchange_list() if interacting else model_util.transport_list()
         for rxn in exchanges:
-            # TODO: double-check the sign of the exchange variables
-            exVar = model_util.model.problem.Variable(f"{rxn.id}_bin", lb=0, ub=1, type="binary")
-            model_util.add_cons_vars(exVar)
-            model_util.create_constraint(model_util.model.problem.Constraint(Zero, ub=0, name=f"{rxn.id}_M"),
-                                         coef={rxn.reverse_variable: 1, exVar: -M})
-            model_util.create_constraint(model_util.model.problem.Constraint(Zero, ub=0, name=f"{rxn.id}_min"),
-                                         coef={rxn.reverse_variable: -1, exVar: minExchanges})
-            if any(["e0" in met.id for met in rxn.reactants]):   # this is essentially every exchange
-                influxes.append(rxn.reverse_variable)
-            elif any(["e0" in met.id for met in rxn.products]):  # this captures edge cases or transporters
-                influxes.append(rxn.forward_variable)
-            else: logger.critical(f"The reaction {rxn} lacks exchange metabolites, which indicates an error.")
+            variables = MSMinimalMedia._import_variables(rxn)
+            if not variables:
+                logger.critical(f"The reaction {rxn} lacks exchange metabolites, which indicates an error.")
+            for index, var in enumerate(variables):
+                suffix = "" if index == 0 else f"_{index}"
+                exVar = model_util.model.problem.Variable(f"{rxn.id}_bin{suffix}", lb=0, ub=1, type="binary")
+                model_util.add_cons_vars(exVar)
+                model_util.create_constraint(model_util.model.problem.Constraint(Zero, ub=0, name=f"{rxn.id}_M{suffix}"),
+                                             coef={var: 1, exVar: -M})
+                model_util.create_constraint(model_util.model.problem.Constraint(Zero, ub=0, name=f"{rxn.id}_min{suffix}"),
+                                             coef={var: -1, exVar: minExchanges})
+                influxes.append(var)
         return influxes, model_util
 
     @staticmethod
