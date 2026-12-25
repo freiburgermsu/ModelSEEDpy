@@ -3,7 +3,7 @@
 from __future__ import absolute_import
 
 from modelseedpy.fbapkg.basefbapkg import BaseFBAPkg
-from modelseedpy.core.fbahelper import FBAHelper   # !!! imported but not used
+from modelseedpy.core.fbahelper import FBAHelper  # !!! imported but not used
 from numpy import log as ln
 import logging
 
@@ -43,8 +43,8 @@ class KBaseMediaPkg(BaseFBAPkg):
             self.parameters["media"] and self.parameters["media"].name == "Complete"
         ) and self.parameters["default_uptake"] == 0:
             self.parameters["default_uptake"] = 100
-        
-        #First initializing all exchanges to default uptake and excretion
+
+        # First initializing all exchanges to default uptake and excretion
         for reaction in self.modelutl.exchange_list():
             # Set the bound that moves up first: assigning the lower bound to an
             # exchange whose upper bound is still below it makes cobra raise
@@ -72,17 +72,22 @@ class KBaseMediaPkg(BaseFBAPkg):
                                 self.pkgmgr is not None
                                 and "FullThermoPkg" in self.pkgmgr.packages
                             ):
-                                logger.info("FullThermo constrained compound: ", met.id)
+                                logger.info(
+                                    f"FullThermo constrained compound: {met.id}"
+                                )
+                                # the concentration variables belong to FullThermoPkg
+                                logconc = self.pkgmgr.getpkg("FullThermoPkg").variables[
+                                    "logconc"
+                                ]
                                 if (
-                                    met.id in self.variables["logconc"]
+                                    met.id in logconc
                                     and met.compartment[0:1] == "e"
+                                    and mediacpd.concentration is not None
+                                    and mediacpd.concentration != 0.001
                                 ):
-                                    if mediacpd.concentration != 0.001:
-                                        self.variables["logconc"][met.id].lb = ln(
-                                            mediacpd.concentration
-                                        )
-                                        self.variables["logconc"][met.id].ub = ln(
-                                            mediacpd.concentration
-                                        )
+                                    logconc[met.id].set_bounds(
+                                        ln(mediacpd.concentration),
+                                        ln(mediacpd.concentration),
+                                    )
                 else:
                     logger.info(f"Media compound: {mediacpd.id} not found in model.")
