@@ -2248,14 +2248,20 @@ class MSModelUtil:
         return {"reaction": cobra_reaction, "direction": ">", "new": True}
 
     def costless_excreta(self, pfba=False):
+        """The compounds the model excretes at its maximal growth on the current medium.
+
+        Many flux distributions share the maximal growth and excrete different compounds, and
+        without ``pfba`` they are read from whichever one the solver returns, which changes with
+        what was solved before. ``pfba=True`` reads them from the one with the least total flux.
+        """
+        if pfba:
+            fluxes = cobra.flux_analysis.pfba(self.model).fluxes
+            return [rxn.id.replace("EX_", "").replace("_e0", "") for rxn in self.model.reactions
+                    if "EX_" in rxn.id and fluxes[rxn.id] > 1e-6]
         # the double optimization is intended to truly find the maximal biomass growth
         original_objective = self.model.objective
         minBio_cons = self.model.problem.Constraint(self.model.objective.expression, lb=self.model.slim_optimize(), name="minBio")
         self.add_cons_vars([minBio_cons])
-        if pfba:
-            self.model.problem.constraints.minBio_cons.lb = self.model.slim_optimize()
-            reaction_variables = ((rxn.forward_variable, rxn.reverse_variable) for rxn in self.model.reactions)
-            self.model.problem.Objective(sum(chain(*reaction_variables)), direction="min")
         sol = self.model.optimize()
         # revert conditions to before the simulation
         self.model.objective = original_objective
