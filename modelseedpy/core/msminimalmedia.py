@@ -85,16 +85,93 @@ def bioFlux_check(model, sol=None, sol_dict=None, min_growth=0.1):
     return sol_dict
 
 
-def minimizeFlux_withGrowth(model_util, min_growth, obj):
-    # ic(model_util.model.id, "growth", model_util.model.slim_optimize())
+def _tighten_mip_gap(model, gap=1e-9):
+    """Solve MILPs to optimality: Gurobi and CPLEX otherwise stop within 1e-4 of it (GLPK's default is already 0)."""
+    problem = model.solver.problem
+    if hasattr(problem, "Params"):
+        problem.Params.MIPGap = gap
+    elif hasattr(problem, "parameters"):
+        problem.parameters.mip.tolerances.mipgap = gap
+
+
+def _least_total_flux(model_util, min_growth):
+    """Of the solutions that reach the objective just minimized, return one with the least total flux.
+
+    Many flux distributions share the minimal uptake, and they differ in which nutrients are taken up and in what the
+    members of a community pass to each other. The solver returns an arbitrary one, which changes with the solver, its
+    version and the order of the reactions. Holding the uptake at its minimum and minimizing the summed absolute flux
+    (parsimonious FBA) removes the futile cycles and exchanges that the uptake objective leaves free.
+    """
+    model = model_util.model
+    best = model.solver.objective.value
+    model.add_cons_vars(
+        model.problem.Constraint(
+            model.solver.objective.expression,
+            ub=best * (1 + 1e-6) + 1e-9,
+            name="min_uptake",
+        )
+    )
+    model.objective = model.problem.Objective(Zero, direction="min")
+    model.objective.set_linear_coefficients(
+        {
+            var: 1.0
+            for rxn in model.reactions
+            for var in (rxn.forward_variable, rxn.reverse_variable)
+        }
+    )
+    sol = model.optimize()
+    if sol.status != "optimal":
+        raise FeasibilityError(
+            f"The least-flux solution at the minimal uptake of {model.id} was {sol.status}."
+        )
+    return sol, bioFlux_check(model, sol, None, min_growth)
+
+
+def minimizeFlux_withGrowth(model_util, min_growth, obj, least_flux=False):
     model_util.add_minimal_objective_cons(min_growth, name="min_growth")
     model_util.add_objective(obj, "min")
+    if least_flux:
+        _tighten_mip_gap(model_util.model)
     sol = model_util.model.optimize()
     sol_dict = bioFlux_check(model_util.model, sol, None, min_growth)
+    if least_flux:
+        return _least_total_flux(model_util, min_growth)
     return sol, sol_dict
 
 
 class MSMinimalMedia:
+    @staticmethod
+    def _import_variables(rxn):
+        """The flux variables of rxn that bring a compound in from e0.
+
+        An exchange (``X_e0 <=>``) takes X up in reverse. A transporter
+        (``X_e0 <=> X_c0``) imports it forward, or in reverse when it is written
+        the other way round, so the two cannot share one sign rule. Protons are
+        ignored when another compound is carried; an antiporter imports a
+        different compound in each direction and returns both variables.
+        """
+        outside = {
+            met.id.rsplit("_", 1)[0]: coef
+            for met, coef in rxn.metabolites.items()
+            if "e0" in met.id
+        }
+        inside = {
+            met.id.rsplit("_", 1)[0] for met in rxn.metabolites if "e0" not in met.id
+        }
+        cargo = {cpd: coef for cpd, coef in outside.items() if cpd in inside}
+        if not cargo:
+            # an exchange, or a reaction that carries nothing across the membrane
+            return [
+                rxn.reverse_variable if coef < 0 else rxn.forward_variable
+                for coef in list(outside.values())[:1]
+            ]
+        cargo = {cpd: coef for cpd, coef in cargo.items() if cpd != "cpd00067"} or cargo
+        directions = {coef < 0 for coef in cargo.values()}
+        return [
+            rxn.forward_variable if consumed else rxn.reverse_variable
+            for consumed in sorted(directions)
+        ]
+
     @staticmethod
     def _influx_objective(model_util, interacting, minExchanges=1e-5):
         influxes = []
@@ -102,32 +179,31 @@ class MSMinimalMedia:
             model_util.exchange_list() if interacting else model_util.transport_list()
         )
         for rxn in exchanges:
-            # TODO: double-check the sign of the exchange variables
-            # prevent miniscule exchanges
-            exVar = model_util.model.problem.Variable(
-                f"{rxn.id}_bin", lb=0, ub=1, type="binary"
-            )
-            model_util.add_cons_vars(exVar)
-            model_util.create_constraint(
-                model_util.model.problem.Constraint(Zero, ub=0, name=f"{rxn.id}_M"),
-                coef={rxn.reverse_variable: 1, exVar: -M},
-            )
-            model_util.create_constraint(
-                model_util.model.problem.Constraint(Zero, ub=0, name=f"{rxn.id}_min"),
-                coef={rxn.reverse_variable: -1, exVar: minExchanges},
-            )
-            if any(
-                ["e0" in met.id for met in rxn.reactants]
-            ):  # this is essentially every exchange
-                influxes.append(rxn.reverse_variable)
-            elif any(
-                ["e0" in met.id for met in rxn.products]
-            ):  # this captures edge cases or transporters
-                influxes.append(rxn.forward_variable)
-            else:
+            variables = MSMinimalMedia._import_variables(rxn)
+            if not variables:
                 logger.critical(
                     f"The reaction {rxn} lacks exchange metabolites, which indicates an error."
                 )
+            for index, var in enumerate(variables):
+                suffix = "" if index == 0 else f"_{index}"
+                # prevent miniscule exchanges
+                exVar = model_util.model.problem.Variable(
+                    f"{rxn.id}_bin{suffix}", lb=0, ub=1, type="binary"
+                )
+                model_util.add_cons_vars(exVar)
+                model_util.create_constraint(
+                    model_util.model.problem.Constraint(
+                        Zero, ub=0, name=f"{rxn.id}_M{suffix}"
+                    ),
+                    coef={var: 1, exVar: -M},
+                )
+                model_util.create_constraint(
+                    model_util.model.problem.Constraint(
+                        Zero, ub=0, name=f"{rxn.id}_min{suffix}"
+                    ),
+                    coef={var: -1, exVar: minExchanges},
+                )
+                influxes.append(var)
         return influxes, model_util
 
     @staticmethod
@@ -143,8 +219,14 @@ class MSMinimalMedia:
         minExchange=None,
         errorOut=True,
         model_util=None,
+        least_flux=True,
     ):
-        """minimize the total in-flux of exchange reactions in the model"""
+        """minimize the total in-flux of exchange reactions in the model
+
+        ``least_flux`` picks, among the solutions with that minimal in-flux, one with the
+        least total flux; without it the medium and the returned solution are whichever
+        optimum the solver reaches.
+        """
         # A util passed in stands for its model, which is copied like any other.
         org_model = org_model if org_model is not None else model_util.model
         # Wrap a copy WITHOUT passing the environment through MSModelUtil.__init__:
@@ -195,7 +277,7 @@ class MSMinimalMedia:
                 model_util, interacting, minExchange
             )
             sol, sol_dict = minimizeFlux_withGrowth(
-                model_util, min_growth, sum(media_exchanges)
+                model_util, min_growth, sum(media_exchanges), least_flux
             )
             # parse the minimal media
             min_media = _exchange_solution(sol_dict, clean_fluxes=True)
