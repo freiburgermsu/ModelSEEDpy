@@ -61,29 +61,31 @@ ALIAS_MODELS = {
     "TS_Athaliana",
 }
 
+
 def convert_to_searchname(name):
     OriginalName = name
-    ending = "";
+    ending = ""
     if name[-1] == "-":
         ending = "-"
     name = name.lower()
-    name.replace(" ","")
-    name.replace(",","")
-    name.replace("-","")
-    name.replace("_","")
-    name.replace("(","")
-    name.replace(")","")
-    name.replace("}","")
-    name.replace("{","")
-    name.replace("[","")
-    name.replace("]","")
-    name.replace(":","")
-    name.replace("�","")
-    name.replace("'","")
-    name.replace("_","")
+    name.replace(" ", "")
+    name.replace(",", "")
+    name.replace("-", "")
+    name.replace("_", "")
+    name.replace("(", "")
+    name.replace(")", "")
+    name.replace("}", "")
+    name.replace("{", "")
+    name.replace("[", "")
+    name.replace("]", "")
+    name.replace(":", "")
+    name.replace("�", "")
+    name.replace("'", "")
+    name.replace("_", "")
     name += ending
-    name.replace("icacid","ate")
-    return name;
+    name.replace("icacid", "ate")
+    return name
+
 
 def get_low(ids):
     low = None
@@ -254,8 +256,8 @@ PKA_SOURCES = ("Marvin", "Literature", "MolGpKa")
 # compound by compound moves reaction energies by hundreds of kJ/mol (rxn01406 comes out +370
 # kJ/mol against the database's own -176). A compound eQuilibrator has no entry for at all still
 # takes dGPredictor's, as before.
-UNKNOWN_DELTAG = 1e6          # kcal/mol; ModelSEED stores 10000000
-NO_ESTIMATE_ERROR = 1000.0    # kcal/mol; eQuilibrator's marker is >= 12,482
+UNKNOWN_DELTAG = 1e6  # kcal/mol; ModelSEED stores 10000000
+NO_ESTIMATE_ERROR = 1000.0  # kcal/mol; eQuilibrator's marker is >= 12,482
 NO_ESTIMATE_SOURCES = ("eQuilibrator",)
 
 
@@ -275,8 +277,11 @@ def _thermodynamics(record):
         error = values[1] if len(values) > 1 else None
         if abs(values[0]) >= UNKNOWN_DELTAG:
             return None, None, None
-        if (source in NO_ESTIMATE_SOURCES and error is not None
-                and abs(error) >= NO_ESTIMATE_ERROR):
+        if (
+            source in NO_ESTIMATE_SOURCES
+            and error is not None
+            and abs(error) >= NO_ESTIMATE_ERROR
+        ):
             return None, None, None
         return values[0], error, source
     return None, None, None
@@ -317,23 +322,22 @@ def _load_metabolites(
                         delta_g, delta_g_error, delta_g_source = _thermodynamics(o)
                         pka, pkb = _pkas(o)
                         cpd = ModelSEEDCompound2(
-                            o["id"],
-                            o.get("formula"),
-                            o.get("name"),
-                            o.get("charge"),
-                            "",
-                            o.get("abbreviation"),
-                            cpd_names,
-                            o.get("mass"),
-                            delta_g,
-                            delta_g_error,
-                            o.get("is_core"),
-                            o.get("is_obsolete"),
-                            None,
-                            pka,
-                            pkb,
-                            o.get("source"),
-                            pathways=o.get('pathways')
+                            cpd_id=o["id"],
+                            formula=o.get("formula"),
+                            name=o.get("name"),
+                            charge=o.get("charge"),
+                            compartment="",
+                            abbr=o.get("abbreviation"),
+                            names=cpd_names,
+                            mass=o.get("mass"),
+                            delta_g=delta_g,
+                            delta_g_error=delta_g_error,
+                            is_core=o.get("is_core"),
+                            is_obsolete=o.get("is_obsolete"),
+                            pka=pka,
+                            pkb=pkb,
+                            source=o.get("source"),
+                            pathways=o.get("pathways"),
                         )
                         cpd.delta_g_source = delta_g_source
                         if cpd.id in aliases:
@@ -647,12 +651,37 @@ class ModelSEEDDatabase:
             self.metabolite_reactions[m.seed_id].add(rxn.id)
 
 
+def default_biochem_path():
+    """Where ModelSEEDBiochem.get() finds the ModelSEED database.
+
+    In order: the MODELSEED_DB_PATH environment variable; config.cfg's
+    [biochem] path (/deps/ModelSEEDDatabase, the KBase image layout) when it
+    exists; a ModelSEEDDatabase checkout beside this repository, located
+    from the package itself rather than the working directory. If none
+    exists, the configured path is returned and loading reports it.
+    """
+    env_path = os.environ.get("MODELSEED_DB_PATH")
+    if env_path:
+        return env_path
+    configured = config.get("biochem", "path")
+    if os.path.isdir(configured):
+        return configured
+    package_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sibling = os.path.join(
+        os.path.dirname(os.path.dirname(package_dir)), "ModelSEEDDatabase"
+    )
+    if os.path.isdir(sibling):
+        return sibling
+    return configured
+
+
 class ModelSEEDBiochem:
     default_biochemistry = None
 
     @staticmethod
-    def get(create_if_missing=True,path=config.get("biochem", "path")):
+    def get(create_if_missing=True, path=None):
         if not ModelSEEDBiochem.default_biochemistry:
+            path = path or default_biochem_path()
             print("loading biochemistry database from", path)
             ModelSEEDBiochem.default_biochemistry = from_local(path)
         return ModelSEEDBiochem.default_biochemistry

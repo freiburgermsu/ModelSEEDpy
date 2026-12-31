@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 import cobra
 import pytest
 from modelseedpy.core.msminimalmedia import MSMinimalMedia
@@ -23,8 +24,11 @@ NETWORK = [
 def _model(order, solver):
     model = cobra.Model("ties")
     model.solver = solver
-    mets = {met: cobra.Metabolite(met, compartment=met.rsplit("_", 1)[1], formula="C")
-            for _, stoichiometry, _ in NETWORK for met in stoichiometry}
+    mets = {
+        met: cobra.Metabolite(met, compartment=met.rsplit("_", 1)[1], formula="C")
+        for _, stoichiometry, _ in NETWORK
+        for met in stoichiometry
+    }
     for rxn_id, stoichiometry, (low, high) in NETWORK[::order]:
         rxn = cobra.Reaction(rxn_id, lower_bound=low, upper_bound=high)
         rxn.add_metabolites({mets[met]: coef for met, coef in stoichiometry.items()})
@@ -35,24 +39,34 @@ def _model(order, solver):
 
 def _minimize(order, solver, **settings):
     model = _model(order, solver)
-    return MSMinimalMedia.minimize_flux(model, min_growth=1, pfba=False, printing=False, **settings)
+    return MSMinimalMedia.minimize_flux(
+        model, min_growth=1, pfba=False, printing=False, **settings
+    )
 
 
-@pytest.mark.parametrize("solver", [s for s in ("glpk", "gurobi") if s in cobra.util.solver.solvers])
+@pytest.mark.parametrize(
+    "solver", [s for s in ("glpk", "gurobi") if s in cobra.util.solver.solvers]
+)
 @pytest.mark.parametrize("order", [1, -1])
 @pytest.mark.parametrize("interacting", [True, False])
 def test_ties_in_uptake_go_to_the_least_total_flux(order, solver, interacting):
     medium, solution = _minimize(order, solver, interacting=interacting)
     assert medium == pytest.approx({"EX_cpd00027_e0": 1}, abs=1e-4)
-    assert solution.fluxes.abs().sum() == pytest.approx(4, abs=1e-3)  # uptake, transport, one step, growth
+    assert solution.fluxes.abs().sum() == pytest.approx(
+        4, abs=1e-3
+    )  # uptake, transport, one step, growth
     assert solution.fluxes["bio1"] == pytest.approx(1, abs=1e-4)
 
 
 def test_the_uptake_itself_stays_minimal():
     """The long route costs less uptake here, so the least total flux must not win over the least uptake."""
     model = _model(1, "glpk")
-    model.reactions.rxn03_c0.add_metabolites({"cpd90000_c0": -0.5})  # glucose now yields half
-    medium, _ = MSMinimalMedia.minimize_flux(model, min_growth=1, pfba=False, printing=False)
+    model.reactions.rxn03_c0.add_metabolites(
+        {"cpd90000_c0": -0.5}
+    )  # glucose now yields half
+    medium, _ = MSMinimalMedia.minimize_flux(
+        model, min_growth=1, pfba=False, printing=False
+    )
     assert medium == pytest.approx({"EX_cpd00108_e0": 1}, abs=1e-4)
 
 
