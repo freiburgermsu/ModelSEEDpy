@@ -59,16 +59,50 @@ def bioFlux_check(model, sol=None, sol_dict=None, min_growth=0.1):
         print(sol)
     return sol_dict
 
-def minimizeFlux_withGrowth(model_util, min_growth, obj):
+def _tighten_mip_gap(model, gap=1e-9):
+    """Solve MILPs to optimality: Gurobi and CPLEX otherwise stop within 1e-4 of it (GLPK's default is already 0)."""
+    problem = model.solver.problem
+    if hasattr(problem, "Params"):
+        problem.Params.MIPGap = gap
+    elif hasattr(problem, "parameters"):
+        problem.parameters.mip.tolerances.mipgap = gap
+
+
+def _least_total_flux(model_util, min_growth):
+    """Of the solutions that reach the objective just minimized, return one with the least total flux.
+
+    Many flux distributions share the minimal uptake, and they differ in which nutrients are taken up and in what the
+    members of a community pass to each other. The solver returns an arbitrary one, which changes with the solver, its
+    version and the order of the reactions. Holding the uptake at its minimum and minimizing the summed absolute flux
+    (parsimonious FBA) removes the futile cycles and exchanges that the uptake objective leaves free.
+    """
+    model = model_util.model
+    best = model.solver.objective.value
+    model.add_cons_vars(model.problem.Constraint(
+        model.solver.objective.expression, ub=best * (1 + 1e-6) + 1e-9, name="min_uptake"))
+    model.objective = model.problem.Objective(Zero, direction="min")
+    model.objective.set_linear_coefficients(
+        {var: 1.0 for rxn in model.reactions for var in (rxn.forward_variable, rxn.reverse_variable)})
+    sol = model.optimize()
+    if sol.status != "optimal":
+        raise FeasibilityError(f"The least-flux solution at the minimal uptake of {model.id} was {sol.status}.")
+    return sol, bioFlux_check(model, sol, None, min_growth)
+
+
+def minimizeFlux_withGrowth(model_util, min_growth, obj, least_flux=False):
     ic(model_util.model.id, "growth", model_util.model.slim_optimize())
     model_util.add_minimal_objective_cons(min_growth, name="min_growth")
     model_util.add_objective(obj, "min")
+    if least_flux:
+        _tighten_mip_gap(model_util.model)
     sol = model_util.model.optimize()
     # exchange = "EX_cpd00082_e0"
     # for var in model_util.model.variables:
     #     if exchange in var.name:
     #         print(var.name, var.primal)
     sol_dict = bioFlux_check(model_util.model, sol, None, min_growth)
+    if least_flux:
+        return _least_total_flux(model_util, min_growth)
     return sol, sol_dict
 
 
@@ -114,8 +148,12 @@ class MSMinimalMedia:
 
     @staticmethod
     def minimize_flux(org_model, min_growth=None, environment=None, interacting=True, pfba=True,
-                      climit=None, o2limit=None, printing=True, minExchange=None, errorOut=True):
-        """minimize the total in-flux of exchange reactions in the model"""
+                      climit=None, o2limit=None, printing=True, minExchange=None, errorOut=True, least_flux=True):
+        """minimize the total in-flux of exchange reactions in the model
+
+        ``least_flux`` picks, among the solutions with that minimal in-flux, one with the least total flux; without it
+        the medium and the returned solution are whichever optimum the solver reaches.
+        """
         # Wrap a copy WITHOUT passing the environment through MSModelUtil.__init__:
         # __init__ applies the environment to the ORIGINAL model before copying, so
         # the caller's model was left carrying this call's medium — in a media
@@ -152,7 +190,7 @@ class MSMinimalMedia:
             min_growth = sol_growth if min_growth is None else min(min_growth, sol_growth)
             minExchange = minExchange or min_growth/1000
             media_exchanges, model_util = MSMinimalMedia._influx_objective(model_util, interacting, minExchange)
-            sol, sol_dict = minimizeFlux_withGrowth(model_util, min_growth, sum(media_exchanges))
+            sol, sol_dict = minimizeFlux_withGrowth(model_util, min_growth, sum(media_exchanges), least_flux)
             # parse the minimal media
             min_media = _exchange_solution(sol_dict, clean_fluxes=True)
             total_flux = sum([abs(flux) for flux in min_media.values()])
